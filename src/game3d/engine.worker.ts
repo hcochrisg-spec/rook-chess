@@ -1,0 +1,221 @@
+import { Chess, type Move, type PieceSymbol } from 'chess.js'
+
+type Level = 'casual' | 'sharp' | 'ruthless'
+type Request = { id: number; fen: string; level: Level }
+type EngineMove = { from: string; to: string; promotion?: string }
+type Response = { id: number; move: EngineMove | null }
+
+const VALUES: Record<PieceSymbol, number> = {
+  p: 100,
+  n: 320,
+  b: 335,
+  r: 500,
+  q: 900,
+  k: 0,
+}
+
+// Piece-square tables, written from White's point of view with the top row
+// being rank 8. Black reads the mirrored row.
+const TABLES: Record<PieceSymbol, number[]> = {
+  p: [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    50, 50, 50, 50, 50, 50, 50, 50,
+    10, 10, 20, 30, 30, 20, 10, 10,
+    5, 5, 10, 25, 25, 10, 5, 5,
+    0, 0, 0, 20, 20, 0, 0, 0,
+    5, -5, -10, 0, 0, -10, -5, 5,
+    5, 10, 10, -20, -20, 10, 10, 5,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ],
+  n: [
+    -50, -40, -30, -30, -30, -30, -40, -50,
+    -40, -20, 0, 0, 0, 0, -20, -40,
+    -30, 0, 10, 15, 15, 10, 0, -30,
+    -30, 5, 15, 20, 20, 15, 5, -30,
+    -30, 0, 15, 20, 20, 15, 0, -30,
+    -30, 5, 10, 15, 15, 10, 5, -30,
+    -40, -20, 0, 5, 5, 0, -20, -40,
+    -50, -40, -30, -30, -30, -30, -40, -50,
+  ],
+  b: [
+    -20, -10, -10, -10, -10, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 10, 10, 5, 0, -10,
+    -10, 5, 5, 10, 10, 5, 5, -10,
+    -10, 0, 10, 10, 10, 10, 0, -10,
+    -10, 10, 10, 10, 10, 10, 10, -10,
+    -10, 5, 0, 0, 0, 0, 5, -10,
+    -20, -10, -10, -10, -10, -10, -10, -20,
+  ],
+  r: [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    5, 10, 10, 10, 10, 10, 10, 5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    -5, 0, 0, 0, 0, 0, 0, -5,
+    0, 0, 0, 5, 5, 0, 0, 0,
+  ],
+  q: [
+    -20, -10, -10, -5, -5, -10, -10, -20,
+    -10, 0, 0, 0, 0, 0, 0, -10,
+    -10, 0, 5, 5, 5, 5, 0, -10,
+    -5, 0, 5, 5, 5, 5, 0, -5,
+    0, 0, 5, 5, 5, 5, 0, -5,
+    -10, 5, 5, 5, 5, 5, 0, -10,
+    -10, 0, 5, 0, 0, 0, 0, -10,
+    -20, -10, -10, -5, -5, -10, -10, -20,
+  ],
+  k: [
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -30, -40, -40, -50, -50, -40, -40, -30,
+    -20, -30, -30, -40, -40, -30, -30, -20,
+    -10, -20, -20, -20, -20, -20, -20, -10,
+    20, 20, 0, 0, 0, 0, 20, 20,
+    20, 30, 10, 0, 0, 10, 30, 20,
+  ],
+}
+
+let deadline = 0
+let aborted = false
+let nodes = 0
+
+function evaluate(chess: Chess) {
+  let white = 0
+  const board = chess.board()
+  for (let row = 0; row < 8; row += 1) {
+    for (let file = 0; file < 8; file += 1) {
+      const piece = board[row][file]
+      if (!piece) continue
+      const rank = 8 - row
+      const tableIndex = piece.color === 'w' ? (8 - rank) * 8 + file : (rank - 1) * 8 + file
+      const value = VALUES[piece.type] + TABLES[piece.type][tableIndex]
+      white += piece.color === 'w' ? value : -value
+    }
+  }
+  return chess.turn() === 'w' ? white : -white
+}
+
+function captureScore(move: Move) {
+  const gain = move.captured ? VALUES[move.captured] * 10 - VALUES[move.piece] : 0
+  return gain + (move.promotion ? 800 : 0)
+}
+
+function ordered(moves: Move[]) {
+  return [...moves].sort((a, b) => captureScore(b) - captureScore(a))
+}
+
+function quiescence(chess: Chess, alpha: number, beta: number, depth: number): number {
+  if (aborted) return 0
+  const stand = evaluate(chess)
+  if (depth === 0) return stand
+  if (stand >= beta) return beta
+  if (stand > alpha) alpha = stand
+  const captures = ordered(
+    chess.moves({ verbose: true }).filter((move) => move.captured || move.promotion),
+  )
+  for (const move of captures) {
+    chess.move(move)
+    const score = -quiescence(chess, -beta, -alpha, depth - 1)
+    chess.undo()
+    if (aborted) return 0
+    if (score >= beta) return beta
+    if (score > alpha) alpha = score
+  }
+  return alpha
+}
+
+function search(chess: Chess, depth: number, alpha: number, beta: number): number {
+  if (aborted) return 0
+  nodes += 1
+  if ((nodes & 1023) === 0 && performance.now() > deadline) {
+    aborted = true
+    return 0
+  }
+
+  const moves = chess.moves({ verbose: true })
+  if (moves.length === 0) return chess.isCheckmate() ? -95000 - depth * 100 : 0
+  if (depth === 0) return quiescence(chess, alpha, beta, 2)
+
+  let best = -Infinity
+  for (const move of ordered(moves)) {
+    chess.move(move)
+    const score = -search(chess, depth - 1, -beta, -alpha)
+    chess.undo()
+    if (aborted) return 0
+    if (score > best) best = score
+    if (score > alpha) alpha = score
+    if (alpha >= beta) break
+  }
+  return best
+}
+
+function choose(fen: string, level: Level): EngineMove | null {
+  const chess = new Chess(fen)
+  const legal = chess.moves({ verbose: true })
+  if (legal.length === 0) return null
+
+  const config =
+    level === 'casual'
+      ? { depth: 2, time: 260, wild: 0.3 }
+      : level === 'sharp'
+        ? { depth: 3, time: 800, wild: 0.06 }
+        : { depth: 4, time: 1900, wild: 0 }
+
+  nodes = 0
+  aborted = false
+  deadline = performance.now() + config.time
+
+  let ranked = ordered(legal)
+  for (let depth = 1; depth <= config.depth; depth += 1) {
+    const results: { move: Move; score: number }[] = []
+    let alpha = -Infinity
+    let complete = true
+    for (const move of ranked) {
+      chess.move(move)
+      const score = -search(chess, depth - 1, -Infinity, -alpha)
+      chess.undo()
+      if (aborted) {
+        complete = false
+        break
+      }
+      results.push({ move, score })
+      if (score > alpha) alpha = score
+    }
+    if (!complete || results.length === 0) {
+      aborted = false
+      break
+    }
+    results.sort((a, b) => b.score - a.score)
+    ranked = results.map((entry) => entry.move)
+  }
+
+  if (config.wild > 0 && Math.random() < config.wild) {
+    return toMove(legal[Math.floor(Math.random() * legal.length)])
+  }
+  const pick = ranked[Math.floor(Math.random() * Math.min(2, ranked.length))]
+  return toMove(pick)
+}
+
+function toMove(move: Move): EngineMove {
+  return { from: move.from, to: move.to, promotion: move.promotion }
+}
+
+const scope = self as unknown as {
+  onmessage: ((event: MessageEvent<Request>) => void) | null
+  postMessage: (message: Response) => void
+}
+
+scope.onmessage = (event) => {
+  const { id, fen, level } = event.data
+  let move: EngineMove | null = null
+  try {
+    move = choose(fen, level)
+  } catch {
+    move = null
+  }
+  scope.postMessage({ id, move })
+}
