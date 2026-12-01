@@ -163,6 +163,35 @@ function search(chess: Chess, depth: number, alpha: number, beta: number): numbe
 // never be traded for variety, because a mate wins on the spot.
 const MATE_FLOOR = 90000
 
+// The deep budget is a latency target, so it has to be expressed in the units of
+// the machine running it: the same position must make the same decision on
+// hardware twice as slow. A fixed search is timed once per worker and the deep
+// budget scales with it; the shallower levels keep their absolute budgets.
+const DEEP_BUDGET_MS = 13000
+const PROBE_FEN = 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4'
+const PROBE_DEPTH = 2
+const PROBE_REFERENCE_MS = 785
+let speedFactor = 1
+let calibrated = false
+
+function calibrateSpeed() {
+  if (calibrated) return
+  calibrated = true
+  let fastest = Infinity
+  // The first run pays the JIT's compilation, so it is used to warm the code
+  // path and the fastest of the runs after it is what gets timed.
+  for (let run = 0; run < 3; run += 1) {
+    const probe = new Chess(PROBE_FEN)
+    nodes = 0
+    aborted = false
+    deadline = Infinity
+    const taken = performance.now()
+    search(probe, PROBE_DEPTH, -Infinity, Infinity)
+    if (run > 0) fastest = Math.min(fastest, performance.now() - taken)
+  }
+  speedFactor = Math.min(3, Math.max(0.5, fastest / PROBE_REFERENCE_MS))
+}
+
 function choose(fen: string, level: Level): EngineMove | null {
   const chess = new Chess(fen)
   const legal = chess.moves({ verbose: true })
@@ -173,13 +202,15 @@ function choose(fen: string, level: Level): EngineMove | null {
   // crowded one burns the whole budget without reaching the deeper pass.
   const pieces = fen.split(' ')[0].replace(/[^a-zA-Z]/g, '').length
 
+  if (level === 'ruthless') calibrateSpeed()
+
   const config: Config =
     level === 'casual'
       ? { depth: 2, time: 260, wild: 0.3 }
       : level === 'sharp'
         ? { depth: 3, time: 800, wild: 0.06 }
         : pieces <= 8
-          ? { depth: 5, time: 13000, wild: 0, guard: PASS_GROWTH }
+          ? { depth: 5, time: Math.round(DEEP_BUDGET_MS * speedFactor), wild: 0, guard: PASS_GROWTH }
           : { depth: 4, time: 1900, wild: 0 }
 
   nodes = 0
