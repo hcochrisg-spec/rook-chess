@@ -3,6 +3,7 @@ import { Chess, type Move, type PieceSymbol } from 'chess.js'
 type Level = 'casual' | 'sharp' | 'ruthless'
 type Request = { id: number; fen: string; level: Level }
 type EngineMove = { from: string; to: string; promotion?: string }
+type Config = { depth: number; time: number; wild: number; guard?: number }
 type Response = { id: number; move: EngineMove | null }
 
 const VALUES: Record<PieceSymbol, number> = {
@@ -167,22 +168,30 @@ function choose(fen: string, level: Level): EngineMove | null {
   // crowded one burns the whole budget without reaching the deeper pass.
   const pieces = fen.split(' ')[0].replace(/[^a-zA-Z]/g, '').length
 
-  const config =
+  const config: Config =
     level === 'casual'
       ? { depth: 2, time: 260, wild: 0.3 }
       : level === 'sharp'
         ? { depth: 3, time: 800, wild: 0.06 }
         : pieces <= 8
-          ? { depth: 5, time: 9000, wild: 0 }
+          ? { depth: 5, time: 10000, wild: 0, guard: 0.35 }
           : { depth: 4, time: 1900, wild: 0 }
 
   nodes = 0
   aborted = false
-  deadline = performance.now() + config.time
+  const started = performance.now()
+  deadline = started + config.time
 
   let ranked = ordered(legal)
   let bestScore = -Infinity
   for (let depth = 1; depth <= config.depth; depth += 1) {
+    // Each pass costs several times the one before it, so once a sizable share
+    // of the budget is gone the next cannot land: starting it would just stall
+    // the move already found. Only the deep endgame pass guards, so the shallower
+    // levels keep their original iteration behaviour.
+    if (config.guard && depth > 1 && performance.now() - started > config.time * config.guard) {
+      break
+    }
     const results: { move: Move; score: number }[] = []
     let alpha = -Infinity
     let complete = true
