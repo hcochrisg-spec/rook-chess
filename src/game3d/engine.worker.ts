@@ -6,6 +6,11 @@ type EngineMove = { from: string; to: string; promotion?: string }
 type Config = { depth: number; time: number; wild: number; guard?: number }
 type Response = { id: number; move: EngineMove | null }
 
+// A pass costs roughly this many times the one before it. Used to price the
+// next pass from the one just timed, so the decision follows the measured cost
+// of the position rather than a fixed slice of the clock.
+const PASS_GROWTH = 2.4
+
 const VALUES: Record<PieceSymbol, number> = {
   p: 100,
   n: 320,
@@ -174,7 +179,7 @@ function choose(fen: string, level: Level): EngineMove | null {
       : level === 'sharp'
         ? { depth: 3, time: 800, wild: 0.06 }
         : pieces <= 8
-          ? { depth: 5, time: 10000, wild: 0, guard: 0.35 }
+          ? { depth: 5, time: 13000, wild: 0, guard: PASS_GROWTH }
           : { depth: 4, time: 1900, wild: 0 }
 
   nodes = 0
@@ -184,14 +189,16 @@ function choose(fen: string, level: Level): EngineMove | null {
 
   let ranked = ordered(legal)
   let bestScore = -Infinity
+  let lastPass = 0
   for (let depth = 1; depth <= config.depth; depth += 1) {
-    // Each pass costs several times the one before it, so once a sizable share
-    // of the budget is gone the next cannot land: starting it would just stall
-    // the move already found. Only the deep endgame pass guards, so the shallower
+    // Price the next pass from the one just timed: if several times that cost no
+    // longer fits the budget, the pass cannot land and starting it would only
+    // stall the move in hand. Only the deep endgame pass guards, so the shallower
     // levels keep their original iteration behaviour.
-    if (config.guard && depth > 1 && performance.now() - started > config.time * config.guard) {
+    if (config.guard && lastPass * config.guard > config.time - (performance.now() - started)) {
       break
     }
+    const passStart = performance.now()
     const results: { move: Move; score: number }[] = []
     let alpha = -Infinity
     let complete = true
@@ -213,6 +220,7 @@ function choose(fen: string, level: Level): EngineMove | null {
     results.sort((a, b) => b.score - a.score)
     bestScore = results[0].score
     ranked = results.map((entry) => entry.move)
+    lastPass = performance.now() - passStart
   }
 
   // A forced mate is played, never gambled: the search ranks the quickest mate
