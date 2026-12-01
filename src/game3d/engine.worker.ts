@@ -162,12 +162,19 @@ function choose(fen: string, level: Level): EngineMove | null {
   const legal = chess.moves({ verbose: true })
   if (legal.length === 0) return null
 
+  // A fifth ply is only affordable where the tree is small, and that is also the
+  // only place it earns the wait: mates are found on a sparse board, while a
+  // crowded one burns the whole budget without reaching the deeper pass.
+  const pieces = fen.split(' ')[0].replace(/[^a-zA-Z]/g, '').length
+
   const config =
     level === 'casual'
       ? { depth: 2, time: 260, wild: 0.3 }
       : level === 'sharp'
         ? { depth: 3, time: 800, wild: 0.06 }
-        : { depth: 5, time: 9000, wild: 0 }
+        : pieces <= 8
+          ? { depth: 5, time: 9000, wild: 0 }
+          : { depth: 4, time: 1900, wild: 0 }
 
   nodes = 0
   aborted = false
