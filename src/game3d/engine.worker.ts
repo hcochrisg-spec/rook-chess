@@ -153,6 +153,20 @@ function search(chess: Chess, depth: number, alpha: number, beta: number): numbe
   return best
 }
 
+// Scores at or above this mean the engine has a forced mate; such a score must
+// never be traded for variety, because a mate wins on the spot.
+const MATE_FLOOR = 90000
+
+function mateInOne(chess: Chess, moves: Move[]): Move | null {
+  for (const move of moves) {
+    chess.move(move)
+    const mate = chess.isCheckmate()
+    chess.undo()
+    if (mate) return move
+  }
+  return null
+}
+
 function choose(fen: string, level: Level): EngineMove | null {
   const chess = new Chess(fen)
   const legal = chess.moves({ verbose: true })
@@ -170,6 +184,7 @@ function choose(fen: string, level: Level): EngineMove | null {
   deadline = performance.now() + config.time
 
   let ranked = ordered(legal)
+  let bestScore = -Infinity
   for (let depth = 1; depth <= config.depth; depth += 1) {
     const results: { move: Move; score: number }[] = []
     let alpha = -Infinity
@@ -190,7 +205,15 @@ function choose(fen: string, level: Level): EngineMove | null {
       break
     }
     results.sort((a, b) => b.score - a.score)
+    bestScore = results[0].score
     ranked = results.map((entry) => entry.move)
+  }
+
+  // A forced mate is played, never gambled: it beats both the wild move and the
+  // random choice between the top two. Mate in one is taken outright.
+  if (bestScore >= MATE_FLOOR) {
+    const immediate = mateInOne(chess, legal)
+    return toMove(immediate ?? ranked[0])
   }
 
   if (config.wild > 0 && Math.random() < config.wild) {
