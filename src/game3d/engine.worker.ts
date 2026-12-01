@@ -167,7 +167,7 @@ function choose(fen: string, level: Level): EngineMove | null {
       ? { depth: 2, time: 260, wild: 0.3 }
       : level === 'sharp'
         ? { depth: 3, time: 800, wild: 0.06 }
-        : { depth: 4, time: 1900, wild: 0 }
+        : { depth: 5, time: 9000, wild: 0 }
 
   nodes = 0
   aborted = false
