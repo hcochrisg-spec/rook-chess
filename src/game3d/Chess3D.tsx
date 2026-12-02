@@ -4,10 +4,10 @@ import * as THREE from 'three'
 import { Canvas } from '@react-three/fiber'
 import { Scene } from './Scene'
 import { squarePos, type Anim, type FallenPiece, type Phase, type VisualPiece } from './layout'
+import { outcomeFor, type Outcome } from './outcome'
 
 type Level = 'casual' | 'sharp' | 'ruthless'
 type EngineMove = { from: string; to: string; promotion?: string }
-type Outcome = { title: string; detail: string }
 
 const LEVELS: { id: Level; label: string }[] = [
   { id: 'casual', label: 'Casual' },
@@ -69,28 +69,6 @@ function commitPieces(
     }
   }
   return next
-}
-
-function outcomeFor(chess: Chess): Outcome | null {
-  if (chess.isCheckmate()) {
-    // The side to move is the side that has been mated.
-    return chess.turn() === 'b'
-      ? { title: 'Checkmate', detail: 'You win. The house tips its king.' }
-      : { title: 'Checkmate', detail: 'The house wins. Well fought.' }
-  }
-  if (chess.isStalemate()) {
-    return { title: 'Stalemate', detail: 'No legal move, no check. The game is drawn.' }
-  }
-  if (chess.isThreefoldRepetition()) {
-    return { title: 'Draw', detail: 'Threefold repetition.' }
-  }
-  if (chess.isInsufficientMaterial()) {
-    return { title: 'Draw', detail: 'Neither side has enough material to force a mate.' }
-  }
-  if (chess.isDraw()) {
-    return { title: 'Draw', detail: 'Fifty moves without a pawn move or a capture.' }
-  }
-  return null
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
